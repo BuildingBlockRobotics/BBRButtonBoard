@@ -217,39 +217,84 @@ check("mono screen still takes inverse", mono.flush(), 1)
 old = MockBoard(display=False)
 check_raises("disp unimplemented", CommandError, old.disp_clear, 4)
 
+# ---- counters kept on the board (§18) ----------------------------------------
+board = MockBoard()
+seen = []
+board.on("count", lambda e: seen.append((e["name"], e["v"])))
+board.map_set({"v": 1, "bind": [],
+               "rumble": [{"code": 2, "count": "unlock", "set": 5}, {"code": 1, "count": "reset"}],
+               "count": {"vars": [{"name": "tips", "trigger": "rt"}, {"name": "fill", "unit": 10, "full": 80},
+                                  {"name": "unlock", "max": 5}],
+                         "keys": [{"addr": 4, "key": 0, "do": [{"add": "fill", "n": 10}]},
+                                  {"addr": 4, "key": 2, "do": "undo"},
+                                  {"addr": 4, "key": 3, "do": [{"add": "tips", "n": 1}, {"set": "fill", "n": 0},
+                                                               {"add": "unlock", "n": 1}]}]}})
+check("count entries canonical", [e for e in board.state.map["rumble"] if "count" in e],
+      [{"code": 1, "count": "reset"}, {"code": 2, "count": "unlock", "set": 5}])
+check("counts start at 0", board.counts(), {"tips": 0, "fill": 0, "unlock": 0})
+board.press(4, 0)
+board.press(4, 3)
+check("presses count", board.counts(), {"tips": 1, "fill": 0, "unlock": 1})
+check("undo a whole press", [board.count_undo(), board.counts()], [True, {"tips": 0, "fill": 10, "unlock": 0}])
+board.rumble_code(2)
+check("a code sets a value", board.counts()["unlock"], 5)
+check("and clears undo", board.count_undo(), False)
+board.count_set("unlock", 200)
+check("count set clamps", board.counts()["unlock"], 5)
+check("count set line", board.state.sent[-2], "count set unlock 200")
+board.count_reset()
+check("count reset", board.counts(), {"tips": 0, "fill": 0, "unlock": 0})
+check("count events", seen[:5], [("fill", 10), ("tips", 1), ("fill", 0), ("unlock", 1), ("tips", 0)])
+check("count reset reports", seen[-1], ("unlock", 0))
+check_raises("count set unknown", CommandError, board.count_set, "nope", 1)
+check_raises("count set range", ValueError, board.count_set, "fill", 256)
+check_raises("count set name", ValueError, board.count_set, "two words", 1)
+check_raises("a count entry naming no variable", CommandError, board.map_set,
+             {"v": 1, "bind": [], "rumble": [{"code": 1, "count": "nope", "set": 1}],
+              "count": {"vars": [{"name": "a"}]}})
+check_raises("a reset with a value", CommandError, board.map_set,
+             {"v": 1, "bind": [], "rumble": [{"code": 1, "count": "reset", "set": 1}],
+              "count": {"vars": [{"name": "a"}]}})
+check_raises("a bad name", CommandError, board.map_set,
+             {"v": 1, "bind": [], "count": {"vars": [{"name": "Tips"}]}})
+
 # ---- sound (§16) ------------------------------------------------------------
 board = MockBoard()
-board.sound(3, 880, 200)
-check("sound one note", board.state.sent[-1], "sound 3 880 200")
-board.sound_play(3, [(880, 100), (0, 50), (880, 100)])
-check("sound sequence", board.state.sent[-1], "sound 3 play 880:100,0:50,880:100")
-board.sound_play(3, [(660, 80)], repeat=3)
-check("sound repeat", board.state.sent[-1], "sound 3 play 660:80 repeat 3")
-board.sound_play(3, "error")
+board.sound(7, 880, 200)
+check("sound one note", board.state.sent[-1], "sound 7 880 200")
+board.sound_play(7, [(880, 100), (0, 50), (880, 100)])
+check("sound sequence", board.state.sent[-1], "sound 7 play 880:100,0:50,880:100")
+board.sound_play(7, [(660, 80)], repeat=3)
+check("sound repeat", board.state.sent[-1], "sound 7 play 660:80 repeat 3")
+board.sound_play(7, "error")
 check("sound named tune", board.state.sent[-1],
-      "sound 3 play 2700:120,0:60,1400:240 repeat 1")
-board.sound_play(3, "alarm")
+      "sound 7 play 2700:120,0:60,1400:240 repeat 1")
+board.sound_play(7, "alarm")
 check("alarm repeats forever", board.state.sent[-1].endswith("repeat 0"), True)
-board.sound_stop(3)
-check("sound stop", board.state.sent[-1], "sound 3 stop")
+board.sound_stop(7)
+check("sound stop", board.state.sent[-1], "sound 7 stop")
 board.sound_stop()
 check("sound stop all", board.state.sent[-1], "sound all stop")
-board.sound_volume(3, 128)
-check("sound volume", board.state.sent[-1], "sound 3 volume 128")
+board.sound_volume(7, 128)
+check("sound volume", board.state.sent[-1], "sound 7 volume 128")
 
 # §16.3 bounds: a rest is the only frequency allowed outside 100-10000 Hz.
-board.sound_play(3, [(0, 50)])
-check("rest allowed", board.state.sent[-1], "sound 3 play 0:50")
-check_raises("freq low", ValueError, board.sound, 3, 50, 100)
-check_raises("freq high", ValueError, board.sound, 3, 12000, 100)
-check_raises("zero duration", ValueError, board.sound, 3, 880, 0)
-check_raises("duration over 2.55 s", ValueError, board.sound, 3, 880, 3000)
-check_raises("too many notes", ValueError, board.sound_play, 3, [(880, 10)] * 24)
-check_raises("empty sequence", ValueError, board.sound_play, 3, [])
+board.sound_play(7, [(0, 50)])
+check("rest allowed", board.state.sent[-1], "sound 7 play 0:50")
+check_raises("freq low", ValueError, board.sound, 7, 50, 100)
+check_raises("freq high", ValueError, board.sound, 7, 12000, 100)
+check_raises("zero duration", ValueError, board.sound, 7, 880, 0)
+check_raises("duration over 2.55 s", ValueError, board.sound, 7, 880, 3000)
+check_raises("too many notes", ValueError, board.sound_play, 7, [(880, 10)] * 24)
+check_raises("empty sequence", ValueError, board.sound_play, 7, [])
+check_raises("one note is not a rest", ValueError, board.sound, 7, 0, 100)
+# Only a tile that reports `sound` has a piezo: the mx1 at 3 answers `args`.
+check("buzz1 reports sound", [t["addr"] for t in board.tiles() if t.get("sound")], [7])
+check_raises("no sounder there", CommandError, board.sound, 3, 880, 100)
 
-# What today's firmware does with `sound`.
-today = MockBoard(sound=False)
-check_raises("sound unimplemented", CommandError, today.sound, 3, 880, 100)
+# A board older than §16 answers `unknown`.
+old = MockBoard(sound=False)
+check_raises("sound unimplemented", CommandError, old.sound, 7, 880, 100)
 
 # ---- events (§9.3) ----------------------------------------------------------
 board = MockBoard()

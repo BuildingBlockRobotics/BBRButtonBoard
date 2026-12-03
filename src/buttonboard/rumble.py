@@ -62,6 +62,8 @@ _LEGEND_KEYS = ("code", "addr", "slot")
 _LED_KEYS = ("code", "btn", "rgb", "fx")
 _TILE_LED_KEYS = ("code", "addr", "led", "rgb", "fx")
 _TEXT_KEYS = ("code", "addr", "rows", "attrs")
+# firmware/core/count.h COUNT_RUMBLE_MAX, an implementation cap
+COUNT_RUMBLE_MAX = 32
 TEXT_MAX = 32                      # MAP_RUMBLE_TEXT_MAX in firmware/core/map.h
 ROWS_MAX = 8                       # DISP_MAX_ROWS
 COLS_MAX = 32                      # DISP_MAX_COLS
@@ -175,10 +177,16 @@ def _with_fx(one, fx):
     return one
 
 
+def is_count(item):
+    """True for a count entry (rev 0.60, §18.5): it sets counters kept on the
+    board, `{"code":1,"count":"reset"}` or `{"code":2,"count":"tips","set":0}`."""
+    return isinstance(item, dict) and "count" in item
+
+
 def is_led(item):
     """True for an LED action, false for a legend binding. The firmware tells
     them apart the same way: a `btn`, a `led` or an `rgb` makes it one."""
-    return isinstance(item, dict) and ("btn" in item or "led" in item or "rgb" in item)
+    return isinstance(item, dict) and not is_count(item) and ("btn" in item or "led" in item or "rgb" in item)
 
 
 def target(action):
@@ -253,10 +261,29 @@ def validate(entries):
                          "{code,addr,slot} or {code,btn,rgb} objects (§9.5), "
                          "not %r" % (entries,))
     legends, texts, actions, seen, seen_led, seen_text = [], [], [], set(), set(), set()
+    counts, seen_count = [], set()
     for item in entries:
         if not isinstance(item, dict):
             raise ValueError("a rumble binding is an object with code, addr "
                              "and slot, not %r" % (item,))
+        if is_count(item):
+            # §18.5: "reset", or a variable's name with a value. Whether the
+            # name is one of the map's variables is the count section's
+            # business, checked with it.
+            code = check_code(item.get("code"))
+            name, reset = item["count"], item["count"] == "reset"
+            extra = [k for k in item if k not in ("code", "count", "set")]
+            if extra or not isinstance(name, str) or reset == ("set" in item):
+                raise ValueError("a count entry is {code, count:\"reset\"} or "
+                                 "{code, count:<name>, set:<0..255>}, not %r" % (item,))
+            if not reset:
+                _int_range("set", item["set"], 0, 255)
+            if (code, name) in seen_count:
+                raise ValueError("code %d sets %s twice (§18.5)" % (code, name))
+            seen_count.add((code, name))
+            counts.append({"code": code, "count": "reset"} if reset
+                          else {"code": code, "count": name, "set": item["set"]})
+            continue
         if is_text(item):
             missing = [k for k in ("code", "addr", "rows") if k not in item]
             if missing:
@@ -335,7 +362,17 @@ def validate(entries):
             raise ValueError("code %d shows a picture on tile %d and writes a message "
                              "to it; the two would race for one panel (§8.8)"
                              % (one["code"], one["addr"]))
-    return legends + texts + actions
+    if len(counts) > COUNT_RUMBLE_MAX:
+        raise ValueError("at most %d count entries fit the map (COUNT_RUMBLE_MAX)" % COUNT_RUMBLE_MAX)
+    # map.c's canonical order: by code, a code's reset first
+    counts.sort(key=lambda e: (e["code"], e["count"] != "reset"))
+    return legends + texts + actions + counts
+
+
+def _int_range(name, value, lo, hi):
+    if not isinstance(value, int) or isinstance(value, bool) or not lo <= value <= hi:
+        raise ValueError("%s must be an integer %d..%d, not %r" % (name, lo, hi, value))
+    return value
 
 
 def bindings(mapping):

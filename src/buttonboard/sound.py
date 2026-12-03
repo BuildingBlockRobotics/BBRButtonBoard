@@ -1,10 +1,9 @@
 """Piezo sound (PROTOCOL.md §16).
 
-Reserved and draft: no tile carries a sounder yet, so the board NAKs TONE and
-`sound` answers `unknown`. Written now because §16 settled the wire format,
-and because this is where the named tunes live — §16.5 keeps them out of the
-firmware deliberately, so that changing a chirp is a client change and not a
-firmware release for every tile.
+A tile whose `tiles` entry carries `"sound": true` (a `buzz1`) has a piezo;
+every other tile answers `args`. This is where the named tunes live — §16.5
+keeps them out of the firmware deliberately, so that changing a chirp is a
+client change and not a firmware release for every tile.
 """
 from __future__ import annotations
 

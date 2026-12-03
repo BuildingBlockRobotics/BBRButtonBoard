@@ -50,6 +50,11 @@ DEFAULT_TILES = [
      "keys": 0, "leds": 0, "enc": 0, "caps": 83, "state": "online",
      "cols": 13, "rows": 8, "pxW": 160, "pxH": 128, "slots": 32, "draw": True,
      "crcErr": 0, "missed": 0, "lastSeen": 2, "pressed": [], "debounce": 5},
+    # The piezo sounder (board_buzz1.h): no keys, nothing but TONE (§16).
+    # caps 35 = BOOTLOADER | DEBOUNCE | BUZZER, and `sound` is the advertisement.
+    {"addr": 7, "type": "buzz1", "uid": "B2201F", "fw": "0.1.0", "proto": 1,
+     "keys": 0, "leds": 0, "enc": 0, "caps": 35, "sound": True, "state": "online",
+     "crcErr": 0, "missed": 0, "lastSeen": 2, "pressed": [], "debounce": 20},
 ]
 
 
@@ -59,7 +64,7 @@ class MockState(object):
     def __init__(self, tiles=None, display=True, sound=True):
         self.tiles = list(DEFAULT_TILES if tiles is None else tiles)
         self.display = display          # False emulates a board older than §14
-        self.sound = sound              # §16 is still reserved: no sounder tile
+        self.sound = sound              # False emulates a board older than §16
         self.pixel = True               # §8.6 status pixel, on until turned off
         self.usb_saved = "frc"          # §8.3: what `usb` set; the active one stays frc
         self.playing = {}               # addr -> (notes, repeat) or None
@@ -94,6 +99,9 @@ class MockState(object):
         self._busy_owed = False
         self.map = {"v": 1, "bind": []}
         self.rumbles = []               # every packet decoded, §8.8
+        self.count_values = {}          # §18: the counters, by name
+        self.count_history = []         # undo: the old values of each press, newest last
+        self.events = []                # events not yet delivered: they go out before the next reply
         self.saved = False
         self.sent = []
         self.flash = None               # transfer in flight, §9.4
@@ -251,9 +259,15 @@ class MockState(object):
         if self.flash is not None:
             return [json.dumps(m) for m in self._flash_chunk(line)]
         try:
-            return [json.dumps(self._dispatch(line.split()))]
+            reply = json.dumps(self._dispatch(line.split()))
         except _Err as e:
-            return [json.dumps(e.body)]
+            reply = json.dumps(e.body)
+        return self.take_events() + [reply]
+
+    def take_events(self):
+        """The events waiting to be delivered, as lines, oldest first."""
+        out, self.events = [json.dumps(e) for e in self.events], []
+        return out
 
     # -- firmware transfer, §9.4 ----------------------------------------------
 
@@ -347,13 +361,118 @@ class MockState(object):
                 mapping["rumble"] = section
             else:
                 mapping.pop("rumble", None)
+            # §18.2: the count section's shape, and that every name a count
+            # entry or a key action uses is one of its variables. The full
+            # rules live in count.c and web/src/count.js; this is the subset a
+            # script is likely to get wrong.
+            names = self._count_check(mapping)
+            if any(rumble.is_count(e) and e["count"] != "reset" and e["count"] not in names
+                   for e in section) or (not names and any(rumble.is_count(e) for e in section)):
+                raise _Err("rumble")
             # §9.1: a map whose canonical form will not fit one flash record
             # is refused at `map set`, not left to fail at `save`.
             if len(json.dumps(mapping, separators=(",", ":"))) >= MAP_JSON_MAX:
                 raise _Err("line_too_long")
             self.map = mapping
             self.saved = False
+            self._count_init()
             return {"ok": True, "dirty": True}
+        raise _Err("args")
+
+    # -- counters kept on the board, §18 ----------------------------------------
+
+    def _count_check(self, mapping):
+        """The names of the section's variables; _Err("count") if its shape is wrong."""
+        c = mapping.get("count")
+        if c is None:
+            return []
+        if not isinstance(c, dict) or any(k not in ("vars", "keys", "views") for k in c) or \
+                not all(isinstance(c.get(k, []), list) for k in ("vars", "keys", "views")):
+            raise _Err("count")
+        names = []
+        for v in c.get("vars", []):
+            name = v.get("name") if isinstance(v, dict) else None
+            if not isinstance(name, str) or name in names or name == "reset" or not name[:1].islower() or \
+                    len(name) > 8 or any(not (ch.islower() or ch.isdigit() or ch == "_") for ch in name):
+                raise _Err("count")
+            names.append(name)
+        for k in c.get("keys", []):
+            acts = k.get("do") if isinstance(k, dict) else None
+            if acts != "undo" and (not isinstance(acts, list) or not 1 <= len(acts) <= 4 or
+                                   any((a.get("add") or a.get("set")) not in names for a in acts)):
+                raise _Err("count")
+        if not any(c.get(k) for k in ("vars", "keys", "views")):
+            mapping.pop("count")
+        return names
+
+    def _count_vars(self):
+        return (self.map.get("count") or {}).get("vars", [])
+
+    def _count_write(self, values):
+        for name, v in values.items():
+            if self.count_values.get(name) != v:
+                self.events.append({"ev": "count", "name": name, "v": v})
+        self.count_values = values
+
+    def _count_init(self):
+        self.count_values = dict((v["name"], v.get("init", 0)) for v in self._count_vars())
+        self.count_history = []
+
+    def press(self, addr, key):
+        """A press of (addr, key) on the bus: what count.c does with it (§18.3)."""
+        for k in (self.map.get("count") or {}).get("keys", []):
+            if (k["addr"], k["key"]) != (addr, key):
+                continue
+            if k["do"] == "undo":
+                if self.count_history:
+                    self._count_write(dict(self.count_values, **self.count_history.pop()))
+                return
+            values, old = dict(self.count_values), {}
+            maxes = dict((v["name"], v.get("max", 255)) for v in self._count_vars())
+            for a in k["do"]:
+                op = "add" if "add" in a else "set"
+                name = a[op]
+                now = max(0, min(maxes[name], values[name] + a["n"] if op == "add" else a["n"]))
+                if now != values[name]:
+                    old.setdefault(name, values[name])
+                    values[name] = now
+            if old:
+                self.count_history = (self.count_history + [old])[-8:]   # COUNT_UNDO_DEPTH
+                self._count_write(values)
+            return
+
+    def _count_rumble(self, code):
+        entries = [e for e in self.map.get("rumble") or [] if rumble.is_count(e) and e["code"] == code]
+        if not entries:
+            return
+        values = dict(self.count_values)
+        if any(e["count"] == "reset" for e in entries):
+            values = dict((v["name"], v.get("init", 0)) for v in self._count_vars())
+        maxes = dict((v["name"], v.get("max", 255)) for v in self._count_vars())
+        for e in entries:
+            if e["count"] != "reset":
+                values[e["count"]] = min(maxes[e["count"]], e["set"])
+        self.count_history = []
+        self._count_write(values)
+
+    def _cmd_count(self, argv):
+        if not argv:
+            return {"ok": True, "count": dict(self.count_values)}
+        if argv == ["reset"]:
+            self.count_history = []
+            self._count_write(dict((v["name"], v.get("init", 0)) for v in self._count_vars()))
+            return {"ok": True}
+        if argv == ["undo"]:
+            if not self.count_history:
+                return {"ok": True, "undone": False}
+            self._count_write(dict(self.count_values, **self.count_history.pop()))
+            return {"ok": True, "undone": True}
+        if len(argv) == 3 and argv[0] == "set" and argv[1] in self.count_values and argv[2].isdigit() \
+                and int(argv[2]) <= 255:
+            max_ = dict((v["name"], v.get("max", 255)) for v in self._count_vars())[argv[1]]
+            self.count_history = []
+            self._count_write(dict(self.count_values, **{argv[1]: min(max_, int(argv[2]))}))
+            return {"ok": True}
         raise _Err("args")
 
     # -- rumble as a control channel, §8.8 -------------------------------------
@@ -392,8 +511,10 @@ class MockState(object):
                     self.leds[key] = " ".join(
                         ["led"] + where + [action["rgb"]]
                         + ([action["fx"]] if "fx" in action else []))
+            self._count_rumble(code)            # §18.5: on arrival, absolute
             for entry in self.map.get("rumble") or []:
-                if rumble.is_led(entry) or rumble.is_text(entry) or entry.get("code") != code:
+                if rumble.is_led(entry) or rumble.is_text(entry) or rumble.is_count(entry) \
+                        or entry.get("code") != code:
                     continue
                 addr, slot = entry.get("addr"), entry.get("slot")
                 if (addr, slot) in self.slots:      # an empty slot refuses SHOW
@@ -492,6 +613,9 @@ class MockState(object):
             self.playing.clear()
             return {"ok": True}
         addr = int(argv[0])
+        # As strict as the module: only a tile that reports `sound` (§16.5)
+        if not (self._tile(addr) or {}).get("sound"):
+            raise _Err("args")
         if what == "stop":
             self.playing[addr] = None
             return {"ok": True}
@@ -506,8 +630,8 @@ class MockState(object):
                 rest = rest[:-2]
             self.playing[addr] = (" ".join(rest), repeat)
             return {"ok": True}
-        # `sound <addr> <freq> <ms>`: the one-note shorthand.
-        if len(argv) != 3:
+        # `sound <addr> <freq> <ms>`: the one-note shorthand; not a rest.
+        if len(argv) != 3 or argv[1] == "0":
             raise _Err("args")
         self.playing[addr] = ("%s:%s" % (argv[1], argv[2]), 1)
         return {"ok": True}
@@ -798,7 +922,16 @@ class MockBoard(Board):
         """
         event = self.state.rumble_packet(left, right)
         self.inject(event)
+        for line in self.state.take_events():   # §18.5: count events after the rumble one
+            self._t.inject(line)
         return event
+
+    def press(self, addr, key):
+        """A key press arrives on the bus: the counters it drives count, and
+        each change is reported as a `count` event (§18.3)."""
+        self.state.press(addr, key)
+        for line in self.state.take_events():
+            self._t.inject(line)
 
     def rumble_code(self, code):
         """The same, addressed by legend code: the byte an OpMode's

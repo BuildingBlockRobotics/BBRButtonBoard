@@ -1024,10 +1024,12 @@ class Board(object):
         layers, and `flush()` sends only what changed."""
         return draw.Canvas(self, addr, background=background, slot=slot)
 
-    # ---- piezo sound, §16 (reserved: no tile has a sounder yet) ------------
+    # ---- piezo sound, §16: a tile whose `tiles` entry has `sound` ----------
 
     def sound(self, addr, freq, ms):
-        """One note on a tile's piezo. `freq` 0 is a rest."""
+        """One note on a tile's piezo. Not a rest: `sound_stop` is silence."""
+        if int(freq) == sound.REST:
+            raise ValueError("one note cannot be a rest; sound_stop() silences a tile")
         return self.command("sound %d %s" % (_int_in("addr", addr, 1, 31),
                                              sound.note(freq, ms).replace(":", " ")))
 
@@ -1055,6 +1057,29 @@ class Board(object):
         """Tile piezo volume, 0-255. 0 mutes. Persisted by `save`."""
         return self.command("sound %d volume %d" % (_int_in("addr", addr, 1, 31),
                                                     _int_in("volume", volume, 0, 255)))
+
+    # ---- counters kept on the board, §18 ------------------------------------
+
+    def counts(self):
+        """Every counter's value, {name: value}. Each change also arrives as a
+        `count` event: `board.on("count", cb)` gets {"name", "v"}."""
+        return self.command("count")["count"]
+
+    def count_set(self, name, value):
+        """Write one counter's value, clamped to its max. Clears the undo
+        history, as a robot's code does (§18.3)."""
+        if not isinstance(name, str) or not name or " " in name:
+            raise ValueError("a counter's name is one word, not %r" % (name,))
+        return self.command("count set %s %d" % (name, _int_in("value", value, 0, 255)))
+
+    def count_reset(self):
+        """Every counter back to its start value, as the robot's reset code does."""
+        return self.command("count reset")
+
+    def count_undo(self):
+        """Take back the last counting press, as an undo key does. False when
+        there was nothing to take back."""
+        return bool(self.command("count undo").get("undone"))
 
     def screen(self, addr, cols=None, rows=None):
         """A row-diffing writer for a display tile, §14.5."""

@@ -22,16 +22,16 @@ A tile that reports `draw` (a `disp2`) rasterises lines itself (§14.10):
 changed. See `buttonboard.draw`.
 
 MockBoard speaks the same protocol in-process, which is how the display and
-sound halves are tested without hardware. `disp` is live (§14); `sound` is
-still reserved and the board answers `unknown` to it (§16). Its default chain
-carries a mono `disp1` at address 4 and a colour `screenkey1` at address 5;
+sound halves are tested without hardware. Its default chain carries a mono
+`disp1` at address 4, a colour `screenkey1` at address 5 and a `buzz1` piezo
+sounder at address 7 (§16);
 the screen-key has a picture store (§14.9), so `board.disp_store_image(5, 0,
 "logo.png")` loads a full-colour legend once and `board.disp_slot_show(5, 0)`
 puts it on the glass in a single frame. `board.rumble_bind(1, 5, 0)` binds a
 legend code to that slot (§8.8), which is how a match-time `gamepad.rumble()`
 from an OpMode reaches a board that has no config channel at all.
 """
-__version__ = "0.3.0"
+__version__ = "0.4.0"
 
 from . import rumble
 from .client import Board, FLASH_CHUNK, MAX_LINE

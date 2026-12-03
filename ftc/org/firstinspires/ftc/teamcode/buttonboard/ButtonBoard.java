@@ -137,6 +137,33 @@ public final class ButtonBoard {
     }
 
     /**
+     * Send {@code code}, every time it is asked.
+     *
+     * <p>For a code that <em>does</em> something rather than shows a state: one
+     * the map gives a counter entry, {@code {"count":"reset"}} or a
+     * {@code set} (PROTOCOL.md §18.5). The board acts each time such a code
+     * arrives, so a second reset must reach it even though the first was the
+     * last thing sent. {@link #showLegend(int)} would suppress it as a
+     * repeat; that is right for a legend, which is still showing, and wrong
+     * for a reset, which a key press has since undone.
+     *
+     * <p>Call it on an event (from {@code start()}, on a button edge, at a
+     * time), <b>not every loop</b>: nothing here stops a loop from spamming the
+     * SDK's rumble slot, and a code sent within about 100 ms of another can
+     * evict it before it is transmitted.
+     *
+     * <p>The code is remembered as the last one sent, since a legend bound to
+     * the same code is now showing.
+     *
+     * @param code 1–15, a code from the board's map.
+     * @throws IllegalArgumentException if {@code code} is outside 1–15.
+     */
+    public void sendCode(int code) {
+        checkCode(code);
+        send(code);
+    }
+
+    /**
      * Send the last code again, whether or not it has changed.
      *
      * <p>For the case the change detection cannot see: the board was

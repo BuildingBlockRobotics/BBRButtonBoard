@@ -22,10 +22,10 @@ def _pyserial():
     except ImportError:
         raise BoardError("needs pyserial:  python3 -m pip install pyserial")
 
-VID, PID = 0x1209, 0x0001          # §8.4, still the pid.codes test PID
-# Every personality with a config channel has a PID of its own (§8.3): frc,
-# then desk, midi and sim. All pid.codes test PIDs until settled (§11).
-PIDS = (PID, 0x0002, 0x0003, 0x0004)
+VID, PID = 0x2E8A, 0x1192          # §8.4 rev 0.62: every personality with a config channel
+# Firmware before it used the pid.codes test PIDs, one per personality: frc,
+# desk, midi and sim. Still found, so an unupdated board connects to update.
+USB_IDS = {(VID, PID)} | {(0x1209, p) for p in (0x0001, 0x0002, 0x0003, 0x0004)}
 
 
 def find_port():
@@ -35,7 +35,7 @@ def find_port():
 
     ports = list(list_ports.comports())
     for p in ports:
-        if p.vid == VID and p.pid in PIDS:
+        if (p.vid, p.pid) in USB_IDS:
             return p.device
     for p in ports:
         # Substring, not equality: iProduct is "BBR Button Board" (PROTOCOL.md
