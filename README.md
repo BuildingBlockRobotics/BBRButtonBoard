@@ -71,6 +71,18 @@ canvas.flush()                       # sends only what changed
 field, and the REEFSCAPE reef from above and from the side. Each runs with `--demo` (no robot) and
 `--mock --png out.png` (no board either).
 
+It also has scripts for a board in desk mode on a computer, each runnable with `--mock` (no board):
+
+| Script | What it does |
+| --- | --- |
+| `ds_volume.py` | The computer's volume as a bar on a disp2, and the Mute key red while muted |
+| `ds_mic.py` | A microphone mute key, red while the mic is muted |
+| `ds_focus.py` | A focus timer on one key, with the time on a seg4 or a text display |
+| `ds_hourglass.py` | The same timer drawn on a disp2 |
+| `ds_sysmon.py` | CPU, memory and network on a disp2 (needs `psutil`) |
+| `ds_nowplaying.py` | The track playing in Spotify or Music on a disp1, disp2 or disp3 |
+| `ds_midi_knob.py` | One enc1 as a four-control MIDI synth editor, shown on a disp2 |
+
 ## bbctl
 
 Installing the package also installs `bbctl`, a console for the board's

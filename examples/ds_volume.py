@@ -2,6 +2,9 @@
 """
 Show the computer's volume on a disp2 as a bar, and light the mute key red while the sound is muted.
 
+With no disp2 on the board it does only the second: a pad of keys, an mx3rgb say, gets a mute key that is red
+while the computer is muted and back to its own colour when it is not.
+
 Built on the bbr-buttonboard library (tools/buttonboard) for a board in desk mode (PROTOCOL.md 8.9). The board
 does the work itself: an enc1 whose knob sends Volume up and Volume down turns the computer's volume, and a key
 that sends Mute mutes it, with no script at all. This script is the feedback. It reads the volume from the
@@ -23,6 +26,7 @@ Install and run (the config website not connected to the board):
 import argparse
 import platform
 import re
+import signal
 import subprocess
 import sys
 import time
@@ -103,14 +107,16 @@ def volume_demo(t):
 # ---- the board ---------------------------------------------------------------------------------------------------
 
 def find_panel(board, addr=None):
-    """The disp2 to draw on: the one at `addr`, or the first online that draws."""
+    """The disp2 to draw on: the one at `addr`, or the first online that draws. None when there is none and none
+    was asked for: then only the mute key lights."""
     for t in board.tiles():
         if t["state"] == "online" and (t["addr"] == addr if addr else t["type"] == "disp2" and t.get("draw")):
             if not t.get("draw"):
                 sys.exit(f"The tile at address {addr} cannot draw. This needs a disp2 on firmware 0.3.0 or newer.")
             return t["addr"]
-    sys.exit(f"No {'tile at address ' + str(addr) if addr else 'disp2 that draws'} online. "
-             "Check its cable and its firmware, or pass --addr.")
+    if addr:
+        sys.exit(f"No tile at address {addr} online. Check its cable, or leave out --addr.")
+    return None
 
 
 def check_setup(board, mock=False):
@@ -167,15 +173,23 @@ def main():
             board.map_set(dict(board.map_get(), hid={"1": "mute", "2": "vol_up", "3": "vol_down"},
                                enc=[{"addr": 3, "idx": 0, "cw": 2, "ccw": 3}]))
         mute_btns = check_setup(board, a.mock)
-        canvas = board.canvas(addr)
-        frame = canvas.layer()
-        frame.text(centred("VOLUME"), 8, "VOLUME", "white")
-        frame.rect(BAR_X, BAR_Y, BAR_W, BAR_H, "white")
-        layers = (canvas.layer(), canvas.layer())
-        # A tile that drops off the bus comes back blank: draw it all again, not just what changed.
-        board.on("tile", lambda ev: ev.get("addr") == addr and canvas.forget())
-        print(f"showing the volume on the display at address {addr}" + ("" if a.mock else "; Ctrl-C to stop"),
-              flush=True)
+        if addr is None and not mute_btns:
+            sys.exit("No disp2 to draw on and no key that sends Mute: nothing to do.")
+        canvas = layers = None
+        if addr is not None:
+            canvas = board.canvas(addr)
+            frame = canvas.layer()
+            frame.text(centred("VOLUME"), 8, "VOLUME", "white")
+            frame.rect(BAR_X, BAR_Y, BAR_W, BAR_H, "white")
+            layers = (canvas.layer(), canvas.layer())
+            # A tile that drops off the bus comes back blank: draw it all again, not just what changed.
+            board.on("tile", lambda ev: ev.get("addr") == addr and canvas.forget())
+            print(f"showing the volume on the display at address {addr}", flush=True)
+        else:
+            print("no disp2 on the board: lighting the mute key only", flush=True)
+        if mute_btns:
+            print(f"the key on button {', '.join(map(str, mute_btns))} goes red while the computer is muted"
+                  + ("" if a.mock else "; Ctrl-C to stop"), flush=True)
 
         lit, passes = None, 0
         try:
@@ -186,8 +200,9 @@ def main():
                     reading = None
                 muted = bool(reading and reading[1])
                 try:
-                    draw(layers, reading)
-                    canvas.flush()
+                    if canvas:
+                        draw(layers, reading)
+                        canvas.flush()
                     if mute_btns and muted != lit:
                         # Red while muted. Unmuted, the key goes back to its colour from the config app.
                         if muted:
@@ -197,7 +212,8 @@ def main():
                             board.led_reset()
                         lit = muted
                 except BoardError as e:     # a frame that failed did not land: start from a clear panel next time
-                    canvas.forget()
+                    if canvas:
+                        canvas.forget()
                     lit = None
                     print(f"board: {e}", file=sys.stderr, flush=True)
                 passes += 1
@@ -206,12 +222,14 @@ def main():
         finally:
             if lit:
                 board.led_reset()
-        print(f"{passes} passes took {canvas.frames} frames on the bus", flush=True)
-        if a.png:
+        if canvas:
+            print(f"{passes} passes took {canvas.frames} frames on the bus", flush=True)
+        if a.png and canvas:
             print("wrote", board.state.panel(addr).save(a.png), flush=True)
 
 
 if __name__ == "__main__":
+    signal.signal(signal.SIGTERM, signal.default_int_handler)   # stopped by kill: tidy up as for Ctrl-C
     try:
         main()
     except KeyboardInterrupt:

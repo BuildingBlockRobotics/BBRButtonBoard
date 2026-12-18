@@ -1,7 +1,7 @@
 """Display tiles (PROTOCOL.md §14).
 
 Two panels exist. `disp1` is a 128x32 mono SSD1306, which is 21 x 4 cells of
-the 6x8 font; `screenkey1` is a 128x128 colour ST7735 in a key cap, 10 x 8
+the 6x8 font (`disp3` is the same with the 128x64 panel: 21 x 8); `screenkey1` is a 128x128 colour ST7735 in a key cap, 10 x 8
 cells of the 12x16 font. Always prefer the geometry the tile reports in
 `tiles` (§9.5): the constants below are only the fallback for a board too old
 to report any, and they are the mono panel's.
